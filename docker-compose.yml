@@ -1,0 +1,20 @@
+services:
+  mitmproxy:
+    image: mitmproxy/mitmproxy:latest
+    container_name: mitmproxy
+    # host network mode：容器直接用 VM 的網路介面
+    # 解決 WireGuard 流量無法 NAT 出去外網的問題
+    command: >
+      mitmweb
+      --mode wireguard@0.0.0.0:51820
+      --set listen_host=${VM_IP}
+      --web-host 0.0.0.0
+      --web-port 8081
+      --set web_password=${WEB_PASSWORD}
+      -s /home/mitmproxy/.mitmproxy/tamper.py
+    network_mode: host
+    volumes:
+      - /root/mitmproxy:/home/mitmproxy/.mitmproxy
+    cap_add:
+      - NET_ADMIN
+    restart: unless-stopped

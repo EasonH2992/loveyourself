@@ -1,0 +1,13 @@
+{
+  "flags": {
+    "BUMP_FP_CACHE": true
+  },
+  "accounts": [
+    {
+      "account_id": "請填入帳號編號",
+      "enabled": true,
+      "fake_url": null,
+      "fake_url_enabled": false
+    }
+  ]
+}
