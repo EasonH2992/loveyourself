@@ -3,11 +3,10 @@ services:
     image: mitmproxy/mitmproxy:latest
     container_name: mitmproxy
     # host network mode：容器直接用 VM 的網路介面
-    # 解決 WireGuard 流量無法 NAT 出去外網的問題
+    # transparent 模式要看得到真實封包，靠 host 上的 iptables 把流量轉進來
     command: >
       mitmweb
-      --mode wireguard@0.0.0.0:51820
-      --set listen_host=${VM_IP}
+      --mode transparent
       --web-host 0.0.0.0
       --web-port 8081
       --set web_password=${WEB_PASSWORD}
