@@ -1,8 +1,12 @@
 #!/bin/bash
 # ============================================
-# mitmproxy + Tailscale exit node 啟動腳本
-# 這支腳本要在 VM 的「主機系統」上跑（不是 docker 容器內），
-# 因為 exit node 宣告跟 iptables 轉發規則都要在主機網路層設定。
+# mitmproxy 啟動腳本，支援兩種連線模式（看 .env 的 CONNECT_MODE）：
+#   wireguard  — mitmproxy 內建 WireGuard server，手機要能直接連到這台機器
+#                （同一區網，或這台機器有公網 IP）
+#   tailscale  — 這台機器透過 Tailscale 宣告成 exit node，手機選用後
+#                全流量導過來，不需要公網 IP，但這台機器要支援 exit node
+# 這支腳本假設在 VM 的「主機系統」上跑（不是 docker 容器內），
+# 因為 tailscale 模式的 exit node 宣告跟 iptables 轉發規則都要在主機網路層設定。
 # ============================================
 
 set -e
@@ -16,6 +20,11 @@ set -a
 . ./.env
 set +a
 
+if [ "$CONNECT_MODE" != "wireguard" ] && [ "$CONNECT_MODE" != "tailscale" ]; then
+    echo "[ERROR] .env 裡的 CONNECT_MODE 要填 wireguard 或 tailscale（見 README Phase 1.5）"
+    exit 1
+fi
+
 # WEB_PASSWORD 不需要使用者知道或填寫，留空就自動產生一組隨機密碼寫回 .env
 if [ -z "$WEB_PASSWORD" ]; then
     WEB_PASSWORD=$(openssl rand -hex 12)
@@ -23,9 +32,52 @@ if [ -z "$WEB_PASSWORD" ]; then
     export WEB_PASSWORD
 fi
 
-echo "=== 1. 安裝 / 確認 Tailscale ==="
-if ! command -v tailscale &> /dev/null; then
-    curl -fsSL https://tailscale.com/install.sh | sh
+if ! command -v docker &> /dev/null; then
+    echo "[ERROR] Docker 未安裝"
+    exit 1
+fi
+
+if [ "$CONNECT_MODE" = "wireguard" ]; then
+    echo "=== 連線模式：WireGuard ==="
+    if [ -z "$VM_IP" ] || [ "$VM_IP" = "CHANGE_ME" ]; then
+        echo "[ERROR] .env 裡的 VM_IP 還沒填，請改成手機能直接連到的那個 IP"
+        exit 1
+    fi
+    export MITM_MODE_FLAG="wireguard@0.0.0.0:51820"
+    export LISTEN_HOST="$VM_IP"
+
+    echo "=== 啟動 mitmproxy ==="
+    docker compose up -d
+    sleep 3
+    docker compose ps
+
+    echo ""
+    echo "============================================"
+    echo "mitmweb 介面：http://${VM_IP}:8081"
+    echo "WireGuard 連線 Port：51820/udp"
+    echo "============================================"
+    echo ""
+    echo "下一步：執行 bash gen-wireguard-conf.sh 取得手機要用的 WireGuard 設定"
+    exit 0
+fi
+
+# CONNECT_MODE = tailscale
+echo "=== 連線模式：Tailscale (exit node) ==="
+export MITM_MODE_FLAG="transparent"
+export LISTEN_HOST="0.0.0.0"
+
+ALREADY_UP=""
+if command -v tailscale &> /dev/null && tailscale status &> /dev/null; then
+    ALREADY_UP="1"
+fi
+
+if [ -z "$ALREADY_UP" ]; then
+    echo "=== 1. 安裝 Tailscale ==="
+    if ! command -v tailscale &> /dev/null; then
+        curl -fsSL https://tailscale.com/install.sh | sh
+    fi
+else
+    echo "=== 1. 偵測到這台機器已經在用 Tailscale 了，跳過安裝/登入步驟 ==="
 fi
 
 echo ""
@@ -73,14 +125,7 @@ iptables -t nat -C PREROUTING -i tailscale0 -p tcp --dport 443 -j REDIRECT --to-
 
 echo ""
 echo "=== 5. 啟動 mitmproxy ==="
-if ! command -v docker &> /dev/null; then
-    echo "[ERROR] Docker 未安裝"
-    exit 1
-fi
 docker compose up -d
-
-echo ""
-echo "=== 等待容器啟動 ==="
 sleep 3
 docker compose ps
 
@@ -93,7 +138,7 @@ echo "這台機器的 Tailscale IP：${TAILSCALE_IP}"
 echo "============================================"
 echo ""
 echo "下一步（手機端）："
-echo "1. 手機也裝 Tailscale App，登入同一個帳號"
+echo "1. 手機也裝 Tailscale App，登入同一個帳號（使用者已經在用的話這步跳過）"
 echo "2. 等 admin console 開通這台機器的 Exit Node 權限後，"
 echo "   在手機的 Tailscale App 裡選『使用這台當 Exit Node』"
 echo "3. 手機瀏覽器打開 http://mitm.it 安裝信任憑證"

@@ -3,10 +3,13 @@ services:
     image: mitmproxy/mitmproxy:latest
     container_name: mitmproxy
     # host network mode：容器直接用 VM 的網路介面
-    # transparent 模式要看得到真實封包，靠 host 上的 iptables 把流量轉進來
+    # MITM_MODE_FLAG / LISTEN_HOST 由 start.sh 依 .env 的 CONNECT_MODE 算好再 export，
+    # 不是直接讀 .env 檔（wireguard 模式用 wireguard@0.0.0.0:51820 + VM_IP，
+    # tailscale 模式用 transparent + 0.0.0.0）
     command: >
       mitmweb
-      --mode transparent
+      --mode ${MITM_MODE_FLAG}
+      --set listen_host=${LISTEN_HOST:-0.0.0.0}
       --web-host 0.0.0.0
       --web-port 8081
       --set web_password=${WEB_PASSWORD}

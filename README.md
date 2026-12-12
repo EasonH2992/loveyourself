@@ -40,48 +40,100 @@
 
 ## 執行前你要先確認
 
-- 這套東西靠 **Tailscale** 幫手機跟這台機器建立連線（不需要公網 IP、也不需要手機
-  跟這台機器在同一個區網），所以使用者需要有一個 Tailscale 帳號（免費版就夠）。
-  如果使用者還沒有帳號，先引導他去 https://login.tailscale.com 註冊一個。
-- 你執行指令的這台機器要能用 `tailscale up --advertise-exit-node` 把自己宣告成
-  exit node，之後手機才能選它當「全部流量都經過這台機器」的出口。宣告之後還需要
-  一次核准（見 Phase 2），你會先試著自動核准，真的不行才交給使用者手動點一次。
-- 需要 Docker + docker compose plugin，以及可以操作 `iptables`/`sysctl` 的權限。
-  沒裝 Docker 的話，先問使用者要不要讓你裝（這是系統層級的改動），不要自己默默
-  裝系統套件。
+- 這個工具支援兩種連線方式（哪種能用取決於這台機器的網路環境，Phase 1.5 會教你
+  怎麼判斷），**兩種都不行的話工具就沒法用，要老實跟使用者說清楚、停下來，不要
+  硬做**：
+  - **WireGuard 模式**：手機直接連這台機器，要求手機跟這台機器在同一區網，或這
+    台機器有一個手機連得到的公網 IP。
+  - **Tailscale 模式**：靠 Tailscale 幫雙方建立連線，不需要公網 IP、也不需要同
+    一區網，但要求這台機器能成功把自己宣告成 Tailscale 的 exit node（部分雲端
+    VM 的網路環境會擋掉這個功能，實際能不能用要試過才知道）。使用者也需要一個
+    Tailscale 帳號（免費版即可），如果使用者已經在用 Tailscale，直接沿用現有
+    帳號即可，不用重新申請。
+- 需要 Docker + docker compose plugin。Tailscale 模式還需要可以操作
+  `iptables`/`sysctl` 的權限。沒裝 Docker 的話，先問使用者要不要讓你裝（這是
+  系統層級的改動），不要自己默默裝系統套件。
 - 這包東西**假設是跑在一台乾淨的雲端 VM 上**（不是使用者家裡那種背後還接著路由器、
-  NAS 等其他裝置的區網）：使用者手機一旦選這台當 exit node，手機所有流量都會經這
-  台機器轉出去，如果你實際上是把這個環境架在使用者家用網路的某台機器上（而不是
+  NAS 等其他裝置的區網）：不管哪種模式，一旦手機流量導過來，手機所有流量都會經
+  這台機器轉出去，如果你實際上是把這個環境架在使用者家用網路的某台機器上（而不是
   獨立的雲端 VM），這台機器所在的區網會變成可以被這條隧道摸到，部署前要先跟使用者
   確認清楚環境是不是真的隔離，不要默默假設。
 
-## Phase 1 — 環境準備與啟動（全自動，不問使用者任何技術問題）
+## Phase 1 — 環境準備（全自動，不問使用者任何技術問題）
 
 ```bash
 # 1. 確認 docker 可用
 docker compose version
 
-# 2. 準備 .env（密碼自己決定，不要問使用者；TAILSCALE_API_KEY 看 Phase 2 說明）
+# 2. 準備 .env（密碼自己決定，不要問使用者；CONNECT_MODE 看 Phase 1.5 怎麼選）
 cp .env.example .env
+```
 
-# 3. 啟動（start.sh 會自己處理密碼產生、裝 Tailscale、宣告 exit node、
-#    設 iptables 轉發、嘗試自動核准、啟動 mitmproxy，細節見 Phase 2）
+## Phase 1.5 — 選連線模式
+
+把 `.env` 的 `CONNECT_MODE` 填成 `wireguard` 或 `tailscale`，判斷方式：
+
+1. **先看這台機器跟使用者手機的網路關係**：如果這台機器跟手機在同一區網，或這台
+   機器有一個手機連得到的公網 IP，可以直接填 `CONNECT_MODE=wireguard`——這個模式
+   最簡單，不需要使用者有任何額外帳號。
+2. **不是上面那種情況**（例如這台機器是雲端 VM，沒有公網 IP，跟手機也不在同一
+   網路）：改填 `CONNECT_MODE=tailscale`。如果使用者告訴你他已經在用 Tailscale
+   了，也直接用這個模式，沿用他現有的帳號即可，不用引導他重新申請。
+3. 兩種情況都不符合、你也不確定的話，**先試 `tailscale`**，因為它對網路環境的
+   要求比較少。執行 `bash start.sh` 之後注意有沒有卡在「宣告 exit node」那一步
+   （腳本如果報錯或 `tailscale up --advertise-exit-node` 失敗，代表這台機器的
+   網路環境不支援 exit node）；如果真的卡住，且這台機器又沒有公網 IP/不同區網，
+   就是兩種模式都用不了，老實告訴使用者這台機器裝不了這個工具，不要硬套。
+
+判斷好要用哪個模式後，把 `.env` 裡的 `CONNECT_MODE` 改成 `wireguard` 或
+`tailscale`（例如 `sed -i "s/^CONNECT_MODE=.*/CONNECT_MODE=tailscale/" .env`，
+把 `tailscale` 換成你判斷出來的值）。如果選的是 `wireguard`，還要把 `VM_IP`
+填成手機連得到的那個 IP：同一區網的話可以用
+`ip route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}'` 偵測這台機器的區網
+IP，抓不到正確值或你不確定的話，再向使用者確認（用生活化說法引導，例如請他看
+路由器後台）。填好之後執行：
+
+```bash
 bash start.sh
 ```
 
+`start.sh` 會自己處理密碼產生，然後依 `CONNECT_MODE` 走對應的流程啟動 mitmproxy。
 啟動後 mitmproxy 會在 volume 目錄（預設 `/root/mitmproxy`，見 `docker-compose.yml`
 的 `volumes`）自動生成一組全新的根憑證，這組憑證只屬於這次部署，不要沿用任何
 別人留下來的憑證檔。
 
-## Phase 2 — 用 Tailscale 把手機流量導過來
+## Phase 2 — 把手機流量導過來
 
-`start.sh` 會依序做這幾件事：裝 Tailscale、開 IP forwarding、把這台機器宣告成
-exit node、設定 iptables 把流量轉給 mitmproxy、嘗試用 API 自動核准 exit node、
-最後啟動 mitmproxy。你只需要留意腳本印出來的東西，照著引導使用者：
+依 Phase 1.5 選的模式，走對應的子流程：
+
+### 模式一：WireGuard
+
+```bash
+bash gen-wireguard-conf.sh
+```
+
+這支腳本會印出一份 WireGuard client 設定，並嘗試用 `qrencode` 畫出 QR Code。
+把這個 QR Code（或 conf 內容）交給使用者，用白話引導：
+
+> 「請在手機安裝 WireGuard App，然後用 App 裡的『掃描 QR Code』功能掃這張圖，
+> 建立好之後把它『連線』打開。」
+
+如果使用者的裝置沒辦法掃圖（例如你只能用純文字跟他對話），就把 conf 檔內容
+原文給他，說明用「匯入檔案」的方式也可以，一字不漏貼給他存成檔案匯入。
+
+連上後請使用者確認 App 裡顯示已連線，再進下一步。
+
+### 模式二：Tailscale
+
+`start.sh` 已經依序做了：裝 Tailscale、開 IP forwarding、把這台機器宣告成
+exit node、設定 iptables 把流量轉給 mitmproxy、嘗試用 API 自動核准 exit node。
+你只需要留意腳本印出來的東西，照著引導使用者：
 
 1. **腳本執行途中如果印出 Tailscale 登入連結**（代表這台機器還沒登入過任何
    Tailscale 帳號），把連結交給使用者，請他用自己的 Tailscale 帳號登入並授權：
    > 「請打開這個連結，用你的 Tailscale 帳號登入一下」
+   如果使用者已經在用 Tailscale，這台機器通常早就登入過了，腳本會自動偵測到
+   並跳過這一步，不用多問。
 2. **核准 exit node 權限**：腳本會先自己嘗試用 `.env` 裡的 `TAILSCALE_API_KEY`
    呼叫 Tailscale API 自動核准，成功的話會印出 `[OK] 已用 API 自動核准`，這一步
    使用者完全不用管。如果印出 `[WARN]` 或沒有填 `TAILSCALE_API_KEY`，腳本會印出
@@ -90,9 +142,9 @@ exit node、設定 iptables 把流量轉給 mitmproxy、嘗試用 API 自動核�
    點一次；同時可以順手問使用者要不要去
    https://login.tailscale.com/admin/settings/keys 建一個 API access token
    填進 `.env` 的 `TAILSCALE_API_KEY`，下次就能全自動，不用再手動點。
-3. **手機也要加入**：請使用者在手機裝 Tailscale App，登入同一個帳號，然後在
-   App 裡選「使用這台機器當 Exit Node」（App 介面上通常叫 Exit Node 或
-   出口節點），用白話引導：
+3. **手機也要加入**：請使用者在手機裝 Tailscale App，登入同一個帳號（如果他已經
+   在用 Tailscale，這步跳過），然後在 App 裡選「使用這台機器當 Exit Node」
+   （App 介面上通常叫 Exit Node 或出口節點），用白話引導：
    > 「請在手機安裝 Tailscale App，登入剛剛那個帳號，然後在設定裡選
    > 『使用這台機器當 Exit Node』，選完之後把它打開。」
 
@@ -133,9 +185,9 @@ curl -s "http://localhost:8081/flows?token=${WEB_PASSWORD}" | head -c 2000
 ```
 
 （mitmweb 的確切 API 路徑/認證方式請以當前 mitmproxy 版本的實際行為為準，上面
-只是示意；如果這支 API 行不通，改用瀏覽器打開 `http://<這台機器的 Tailscale IP>:8081/?token=...`
-（Tailscale IP 可用 `tailscale ip -4` 查）自己看畫面確認也可以，這一步只是你自己要
-確認連線正常，不涉及使用者。）
+只是示意；如果這支 API 行不通，改用瀏覽器打開 `http://<位址>:8081/?token=...`
+自己看畫面確認也可以（WireGuard 模式用 `.env` 的 `VM_IP`，Tailscale 模式用
+`tailscale ip -4` 查到的位址），這一步只是你自己要確認連線正常，不涉及使用者。）
 
 看到使用者手機、目標 App 的網域（跟 `tamper.py` 裡 `TARGET_HOST` 一致）的流量，
 才算過關，繼續下一步。
